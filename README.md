@@ -25,11 +25,32 @@ cd packages/app && pnpm exec tsc --noEmit
 # ✅ 0 errors
 ```
 
-## What's happening
+## Root cause
 
-`react-map-gl` re-exports Mapbox GL event types. Without GVS, TypeScript resolves these through the `.pnpm` virtual store's sibling `node_modules`. With GVS, packages live at `~/Library/pnpm/store/v11/links/...` and TypeScript can't follow the symlink chain to resolve the event parameter types — they collapse to `any`.
+**Standard mode:** `.pnpm/react-map-gl@8.1.0_.../node_modules/` is a merged view — it contains sibling symlinks to the package's deps AND `@types/*` from the consumer's devDependencies:
 
-The `onClick` callback's `e` parameter should be `MapMouseEvent` but resolves as `any` with GVS.
+```
+node_modules/.pnpm/react-map-gl@8.1.0_.../node_modules/
+├── react-map-gl/     ← the package
+├── mapbox-gl/        ← dependency
+├── @types/mapbox-gl/ ← consumer's @types, available as sibling ✅
+```
+
+**GVS mode:** Each package gets an isolated store entry. `children` (siblings) are built only from `pkgSnapshot.dependencies` (`lockfileToDepGraph.ts:150-155`). Consumer-provided `@types/*` are NOT included:
+
+```
+~/Library/pnpm/store/v10/links/@/react-map-gl/8.1.0/<hash>/node_modules/
+├── react-map-gl/     ← the package
+├── mapbox-gl/        ← dependency (symlink to its own GVS entry)
+├── react/            ← peer dep
+└── (no @types/)      ← consumer's @types NOT here ❌
+```
+
+TypeScript resolves `react-map-gl` to its realpath in the store → follows `mapbox-gl` (also in store) → looks for `@types/mapbox-gl` as sibling → not found → event params collapse to `any`.
+
+**Why `packageExtensions` partially work:** They add `@types/react` as a declared dependency, making it a sibling in the GVS entry. But this only helps when the missing types are for peer deps. For transitive type deps like `@types/mapbox-gl` (which the consumer provides), there's no workaround.
+
+The structural difference: standard mode's `.pnpm` entry merges the resolution context. GVS isolates to declared deps only.
 
 ## Bin shim fix
 
