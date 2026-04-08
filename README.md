@@ -1,70 +1,85 @@
-# pnpm GVS TypeScript repro
+# pnpm GVS plain tsc repro
 
-Minimal reproduction for [pnpm/pnpm#9739](https://github.com/pnpm/pnpm/issues/9739) — `enableGlobalVirtualStore` breaks TypeScript type inference.
+Minimal reproduction for [pnpm/pnpm#9739](https://github.com/pnpm/pnpm/issues/9739).
 
-## Reproduce
+This repo shows a plain `tsc` failure caused by `enableGlobalVirtualStore: true`. It is not a `tsgo`-specific repro.
+
+## Verified state
+
+Checked on April 8, 2026 with:
+
+- repo pinned to `pnpm 10.32.1`
+- also reproduced separately on `pnpm 11.0.0-beta.8`
+- `TypeScript 5.9.3`
+- `Node 24.12.0`
+- macOS, Apple Silicon
+
+## Repro
+
+This repo enables GVS by default in `pnpm-workspace.yaml`.
 
 ```bash
 pnpm install
-cd packages/app && pnpm exec tsc --noEmit
+cd packages/app
+pnpm exec tsc --noEmit
 ```
 
-**With GVS (default in this repo):** 1 error
+Expected failure:
 
-```
-src/map.tsx(17,17): error TS7006: Parameter 'e' implicitly has an 'any' type.
+```text
+src/map.tsx(20,17): error TS7006: Parameter 'e' implicitly has an 'any' type.
 ```
 
-**Without GVS:** 0 errors
+## Control
+
+In a separate copy of the repo, change:
+
+```yaml
+enableGlobalVirtualStore: true
+```
+
+to:
+
+```yaml
+enableGlobalVirtualStore: false
+```
+
+Then reinstall and rerun:
 
 ```bash
-# from repo root
-sed -i '' 's/enableGlobalVirtualStore: true/enableGlobalVirtualStore: false/' pnpm-workspace.yaml
-rm -rf node_modules && pnpm install
-cd packages/app && pnpm exec tsc --noEmit
-# ✅ 0 errors
+pnpm install
+cd packages/app
+pnpm exec tsc --noEmit
 ```
 
-## Root cause
+Expected result: `0` TypeScript errors.
 
-**Standard mode:** `.pnpm/react-map-gl@8.1.0_.../node_modules/` is a merged view — it contains sibling symlinks to the package's deps AND `@types/*` from the consumer's devDependencies:
+## What the fixture does
 
-```
-node_modules/.pnpm/react-map-gl@8.1.0_.../node_modules/
-├── react-map-gl/     ← the package
-├── mapbox-gl/        ← dependency
-├── @types/mapbox-gl/ ← consumer's @types, available as sibling ✅
-```
+The consumer app declares:
 
-**GVS mode:** Each package gets an isolated store entry. `children` (siblings) are built only from `pkgSnapshot.dependencies` (`lockfileToDepGraph.ts:150-155`). Consumer-provided `@types/*` are NOT included:
+- `react-map-gl`
+- `mapbox-gl`
+- `@types/mapbox-gl`
 
-```
-~/Library/pnpm/store/v10/links/@/react-map-gl/8.1.0/<hash>/node_modules/
-├── react-map-gl/     ← the package
-├── mapbox-gl/        ← dependency (symlink to its own GVS entry)
-├── react/            ← peer dep
-└── (no @types/)      ← consumer's @types NOT here ❌
-```
+The component in [`packages/app/src/map.tsx`](./packages/app/src/map.tsx) imports `react-map-gl/mapbox` and relies on the `onClick` event parameter being inferred correctly.
 
-TypeScript resolves `react-map-gl` to its realpath in the store → follows `mapbox-gl` (also in store) → looks for `@types/mapbox-gl` as sibling → not found → event params collapse to `any`.
+With the standard `.pnpm` layout, TypeScript preserves that inference.
 
-**Why `packageExtensions` partially work:** They add `@types/react` as a declared dependency, making it a sibling in the GVS entry. But this only helps when the missing types are for peer deps. For transitive type deps like `@types/mapbox-gl` (which the consumer provides), there's no workaround.
+With GVS enabled, TypeScript resolves through the realpath in the shared store and some consumer-visible type context drops out along the way, so the callback parameter collapses to `any`.
 
-The structural difference: standard mode's `.pnpm` entry merges the resolution context. GVS isolates to declared deps only.
+## Current read of the bug
 
-## Bin shim fix
+This repo is meant to demonstrate the failure, not to pin down the entire fix. The best current summary is:
 
-`@pnpm/plugin-esm-node-path` is included as a `configDependency` to fix a separate GVS issue where bin shims (e.g., `tsc`) reference dead `.pnpm/<pkg>@<version>/` paths.
+- this is a pnpm GVS installed-layout issue affecting plain TypeScript resolution
+- it reproduces with ordinary `tsc --noEmit`
+- it should not be framed as only a `tsgo` problem
+- the earlier `@types/mapbox-gl` sibling explanation is too narrow
 
-## In a larger monorepo
+## Notes
 
-In our 24-package production monorepo, GVS causes 302 type errors across `react-aria-components`, `motion`, `react-map-gl`, `next`, `react-error-boundary`, `input-otp`, and `react-datocms`. `packageExtensions` adding `@types/react` reduces to 31 — the remaining (like this repro) are unfixable without a pnpm-side change.
-
-Full writeup: https://md.solberg.is/3402df2badde0cf03f51b9d1db3a585d
-
-## Environment
-
-- pnpm 10.32.1 (same on 11.0.0-beta.3)
-- TypeScript 5.9.3
-- Node 24.12.0
-- macOS, Apple Silicon
+- `@pnpm/plugin-esm-node-path` is included as a `configDependency` so `tsc` bin shims work correctly under GVS.
+- Upstream-facing notes in this repo:
+  - [`UPSTREAM_TEST_DRAFT.md`](./UPSTREAM_TEST_DRAFT.md)
+  - [`PR_DESCRIPTION.md`](./PR_DESCRIPTION.md)

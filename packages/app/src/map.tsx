@@ -1,10 +1,13 @@
 /**
- * Test 3: react-map-gl event handler types
+ * Minimal repro: react-map-gl event handler types
  *
  * Without GVS: passes (e is MapMouseEvent)
  * With GVS: "Parameter 'e' implicitly has an 'any' type"
  *
- * NOT fixed by packageExtensions — deeper symlink resolution issue
+ * TypeScript resolves react-map-gl through the GVS realpath in the
+ * global store, and some consumer-visible type context is lost.
+ * In this repro, that shows up as the onClick event parameter
+ * collapsing to any under plain tsc.
  */
 import Map from "react-map-gl/mapbox";
 
